@@ -66,3 +66,6 @@ captures/
 # Any file that looks like it holds a live base URL or bearer token
 *.actual
 *.local.json
+
+# One-off capability-probe artefacts (proof-of-write checks etc.)
+verify_*.txt
