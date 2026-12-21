@@ -5,7 +5,8 @@
 
 ## 统一信封
 
-所有 `/api/*` 管理端点返回：
+CLI 支持的普通查询通常返回如下结构。这里描述的是原始 HTTP 响应。
+CLI 成功时只输出按命令筛选过的 `data`，脚本调用方应检查退出码。
 
 ```json
 { "success": true, "message": "", "data": { } }
@@ -23,7 +24,14 @@
 { "success": false, "message": "...", "code": "AUTH_INSUFFICIENT_PRIVILEGE" }
 ```
 
-**判定成功必须看 `success` 字段。** 业务失败路径用 HTTP 200 返回。
+检查 HTTP 状态和 `success` 字段。部分业务失败会以 HTTP 200 返回。
+日志导出使用 NDJSON 流，最后一行才是结果对象。CLI 不支持该类导出，解析失败时也不会回显响应正文。
+
+### CLI 输出范围
+
+JSON 与表格共用字段筛选。渠道不输出上游地址、请求头或参数覆盖。用户不输出联系方式和设置。
+令牌不输出密钥。日志与审计不输出正文、原始扩展信息或 IP。配置仅输出选定的系统项及数值定价和倍率。
+其他字段可能被省略，不能将其解释为服务端没有数据。
 
 ## HTTP 状态码
 
@@ -42,8 +50,8 @@
 
 | 参数 | 别名 | 说明 |
 |---|---|---|
-| `p` | `page`（当 `p` 缺失时） | 页码，从 1 开始；`< 1` 回落为 1 |
-| `page_size` | `ps`，再回落 `size` | 每页条数；0 回落服务端默认 |
+| `p` | 无 | 页码，从 1 开始。CLI 只接受正整数 |
+| `page_size` | `ps`，再回落 `size` | 通用分页最大 100，CLI 只接受正整数 |
 
 偏移量 = `(page - 1) * page_size`。
 
@@ -75,7 +83,9 @@
 }
 ```
 
-多一个 `type_counts`（按渠道 type 统计）。字段名其余一致。
+多一个 `type_counts`（按渠道 type 统计）。`--tag-mode` 按标签分页，total 统计标签，
+items 展开该页标签下的所有渠道，可能超过 page_size。渠道搜索返回 items、total 和 type_counts，
+不返回 page 和 page_size。翻页时记住自己的请求参数。
 
 ## 关键实体字段
 
@@ -85,7 +95,7 @@
 |---|---|---|
 | `id` | int | 渠道 id |
 | `type` | int | 渠道类型（不同上游供应商不同编号） |
-| `key` | string | 上游 key —— **列表接口不返回**（查询时 `.Omit("key")`） |
+| `key` | string | 查询时 `.Omit("key")`，列表不返回密钥明文 |
 | `name` | string | 渠道名 |
 | `status` | int | 1 启用 / 2 手动禁用 / 3 自动禁用 |
 | `base_url` | *string | 上游 base url |
@@ -133,13 +143,12 @@
 | `group` | 分组 |
 | `prompt_tokens` / `completion_tokens` | token 数 |
 | `quota` | 扣费额度 |
-| `content` | 请求/响应内容 —— **管理员视角会被裁剪** |
+| `content` | 日志正文，CLI 省略 |
 | `request_id` | 请求 id（排障用） |
 | `upstream_request_id` | 上游请求 id |
 
 **管理员视角裁剪**：`controller.GetAllLogs` 在 `role < RoleRootUser` 时调用
-`model.FormatAdminLogs(logs)`，Root 走 `FormatRootLogs`。字段完整度不同，
-拿不到某些字段时先确认自己的 role。
+`model.FormatAdminLogs(logs)`，Root 走 `FormatRootLogs`。差异位于 `other` 中的诊断信息，不能据此假定 `content` 已脱敏。
 
 ## Log type 常量
 
@@ -148,6 +157,9 @@
 2 = LogTypeConsume（消费日志）
 3 = LogTypeManage（管理日志）
 ```
+
+消费统计与日志列表的筛选口径不同。基线的 `model.SumUsedQuota` 固定统计消费记录。
+起止时间过滤 quota，rpm 和 tpm 始终计算最近 60 秒。`log-stats` 仅接受类型 2。
 
 ## /api/status 响应
 

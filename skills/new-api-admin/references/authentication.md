@@ -19,8 +19,8 @@ Authorization: Bearer <token>
 上游明确说明："面板请求不再依赖 Gin session，也不再要求 `New-Api-User` 请求头。"
 OpenAPI 里该 securityScheme 标注为"已废弃且不再参与鉴权"。
 
-本 skill 仍会在设置了 `NEW_API_USER_ID` 时发送该头，**仅为兼容旧部署**，
-不设置也完全正常。
+本 skill 仍会在设置了 `NEW_API_USER_ID` 时发送该头，**仅为兼容旧部署**。
+公开的 `status` 始终省略身份头。
 
 ---
 
@@ -36,7 +36,7 @@ OpenAPI 里该 securityScheme 标注为"已废弃且不再参与鉴权"。
     "token_type": "Bearer",
     "access_expires_at": 1730000000,
     "user": { },
-    "session": { "sid": "...", "current": true, "login_method": "password", ... }
+    "session": { "sid": "...", "current": true, "login_method": "password" }
 } }
 ```
 
@@ -45,26 +45,24 @@ OpenAPI 里该 securityScheme 标注为"已废弃且不再参与鉴权"。
   持有，服务端只存 HMAC 摘要，每次刷新都轮换；
 - 刷新走 `POST /api/user/auth/refresh`（Cookie 鉴权，Secure 模式追加 Origin 校验）。
 
-**用途**：临时排查。过期后必须重新登录拿新 token。
+**用途**：临时排查。CLI 不保存或刷新会话。过期后由用户在控制台获取可用凭据。
 
 ### 2. PAT（推荐给脚本用）
 
 控制台「安全设置 → 访问令牌」创建。形态：
 
 - 前缀 **`nap_`**（`model.AccessTokenPrefix`）；
-- 存库时只存 `token_ref`（哈希）与 `token_hint`（后 8 位提示），
+- 存库时只存 `token_ref`（哈希）与 `token_hint`（末 4 位提示，列宽为 8），
   字段 `Scopes`（JSON 数组字符串）、`ExpiresAt`、`LastUsedAt`、`LastUsedIp`；
 - 绑定到 `pat:<id>` 形式的 session id。
 
 **PAT 是 scope 化的**：调用某端点时，token 必须携带该端点声明的 scope，否则 403。
 
-### 3. 旧 32 位 access token（已退役）
+### 3. 旧 32 位 access token（不支持）
 
-`users.access_token` 列（32 字符）已被标记 Deprecated。
-超过退役期限后，**任何不透明值都不会再被查表**，无法与未知值区分 → 视为匿名，
-返回 401 `ACCESS_TOKEN_LEGACY_RETIRED`。
-
-**不要用。** 一律用 `nap_` 前缀的 PAT。
+`model.EnsureLegacyAccessTokenRetireAt` 首次初始化时持久化 30 天过渡期限，各节点共享同一截止时间。
+过渡期结束后才会拒绝旧令牌并返回 401 `ACCESS_TOKEN_LEGACY_RETIRED`。
+不要根据版本号判断某个部署的截止日期。脚本化访问请使用 PAT。
 
 ---
 
@@ -100,18 +98,19 @@ func AccessTokenScopeOf(permission authz.Permission) string {
 }
 ```
 
-资源域（`service/authz/resources_*.go`）：`channel`、`user`、`token`、`log`、
+资源域来自 `service/access_token_scope.go` 和 `service/authz/resources_*.go`，包括 `channel`、`user`、`api_key`、`log`、
 `option`、`group`、`model`、`redemption`、`billing`、`usage`、`profile`、`wallet`、
 `ops`、`plugin`、`deployment`、`account_security`、`audit`。
 
-动作：`read`、`operate`、`write`、`sensitive_write`、`secret_view`。
+动作：`read`、`operate`、`write`、`sensitive_write`、`secret_view`、`reveal`。
 
-**静态 scope 名与 authz 权限名的对应**（上游 `access_token_routes.go` 里写死的部分）：
+### 常见 scope 与路由
 
 | scope | 覆盖端点 |
 |---|---|
 | `user:read` / `user:write` | `/api/user/*`（管理视角） |
 | `api_key:read` / `api_key:write` / `api_key:reveal` | `/api/token/*` |
+| `audit:read` | `/api/audit`，由 Casbin `AuditRead` 动态声明 |
 | `log:read` / `usage:read` | `/api/log/*`、`/api/data/*`、`/api/audit/self` |
 | `option:read` / `option:write` | `/api/option/*` |
 | `group:read` / `group:write` | `/api/group/`、`/api/prefill_group/` |
@@ -128,13 +127,13 @@ func AccessTokenScopeOf(permission authz.Permission) string {
 **渠道路由的 scope 是动态算出来的**（`authz.ChannelRead` → `channel:read` 等），
 见 `references/endpoints.md` 第二节。
 
-### 查当前账号能授予哪些 scope
+### 区分角色目录、可授予权限和已授予权限
 
-```
-GET /api/authz/catalog
-```
+- CLI 的 `permissions` 读取 `GET /api/authz/catalog`，要求管理员身份，PAT 还需要 `user:read`。该接口返回资源定义与角色默认授权矩阵。
+- 当前账号可授予的 PAT 权限由 `GET /api/user/access_tokens/catalog` 返回，按用户与角色过滤，需要登录会话。使用控制台的令牌创建页查看。
+- 排查某个 PAT 的权限时，请用户在控制台确认这枚 PAT 的实际授权范围。不要将角色基线当作该令牌的授权清单。
 
-scope = `user:read`。CLI：`python3 scripts/newapi_admin.py permissions`
+依据为 `controller/authz.go`、`controller/access_token.go` 和 `service/access_token_scope.go`。
 
 ---
 
@@ -153,8 +152,8 @@ scope = `user:read`。CLI：`python3 scripts/newapi_admin.py permissions`
 `SECURITY_PROOF_REQUIRED` / `SECURITY_PROOF_INVALID` / `SECURITY_PROOF_EXPIRED` /
 `SECURITY_PROOF_SCOPE_MISMATCH` / `SECURITY_CONTEXT_INVALID`。
 
-**PAT 无法自行获取 proof**：proof 绑定的是登录会话或绑定到自身 `pat:<id>` session 的
-scoped token，需要走控制台的验证流程（`POST /api/verify`）。
+Proof 与登录会话或特定 scoped PAT 的 `pat:<id>` 身份绑定，不能在不同身份间复用。
+本 CLI 不提供二次验证或密钥查看功能。
 
 ---
 
@@ -166,10 +165,10 @@ scoped token，需要走控制台的验证流程（`POST /api/verify`）。
 | `ACCESS_TOKEN_EXPIRED` | access token 过期 | PAT 到了 `expires_at` |
 | `ACCESS_TOKEN_LEGACY_RETIRED` | 旧 access token 已退役 | 用了 32 位旧 token |
 | `AUTH_USER_DISABLED` | 用户被封禁 | `user.Status != enabled` |
-| `AUTH_INSUFFICIENT_PRIVILEGE` | 权限不足 | role 不够，或 PAT 缺 scope |
+| `AUTH_INSUFFICIENT_PRIVILEGE` | 账号权限不足 | 先检查角色或资源权限 |
+| `ACCESS_TOKEN_SCOPE_DENIED` | PAT 缺少所需 scope | 核对实际授权和端点所需的 scope |
 | `AUTH_USER_INVALID` | 用户信息非法 | 账号数据异常 |
 | `AUTH_SESSION_REQUIRED` | 需要浏览器会话 | 该端点是 session-only |
 
-注意：这些错误**多数以 HTTP 200 + `success:false` 返回**（业务错误路径走
-`ApiError` → `ApiErrorStatus(c, http.StatusOK, ...)`），只有鉴权中间件的
-`abortWithWebMessage` 会带上真实 HTTP 状态码（401/403）。
+以上鉴权中间件错误通常为 HTTP 401 或 403。另有业务错误使用 HTTP 200 和 `success: false`。
+CLI 对两者均返回退出码 1，stderr 只保留 HTTP 状态、通用摘要和格式合法的错误码。

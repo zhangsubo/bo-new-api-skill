@@ -1,144 +1,108 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
-# validate_skill.sh — structural self-check for the skill in this repo.
-#
-#   ./scripts/validate_skill.sh
-#
-# Verifies, without contacting any network service:
-#   * SKILL.md exists, starts with YAML frontmatter, has name + description
-#   * description length is within the Hermes limit (1024 chars)
-#   * SKILL.md total length is within the Hermes limit (100000 chars)
-#   * name is lowercase-hyphen form and <= 64 chars
-#   * required subdirectories exist (scripts/, references/)
-#   * the CLI script compiles and its --help works
-#   * no credential-looking literal is committed
-# ---------------------------------------------------------------------------
-set -uo pipefail
+# Offline checks. --strict also requires Hermes' installation policy.
+set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SKILL_DIR="${REPO_ROOT}/skills/new-api-admin"
-SKILL_MD="${SKILL_DIR}/SKILL.md"
-PY="$(command -v python3 || true)"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+SKILL_DIR="skills/new-api-admin"
+PY="${PYTHON:-python3}"
+strict=0
+if [[ "${1:-}" == --strict ]]; then strict=1; shift; fi
+if [[ $# != 0 ]]; then echo 'Usage: scripts/validate_skill.sh [--strict]' >&2; exit 2; fi
+[[ -f scripts/guard_scan.py ]] || { echo 'FAIL: missing Guard adapter' >&2; exit 1; }
 
-fail=0
-pass() { printf '  \033[32mok\033[0m   %s\n' "$1"; }
-bad()  { printf '  \033[31mFAIL\033[0m %s\n' "$1"; fail=$((fail + 1)); }
-
-echo "==> validating ${SKILL_DIR}"
-
-[[ -f "${SKILL_MD}" ]] && pass "SKILL.md exists" || { bad "SKILL.md missing"; exit 1; }
-
-if [[ -n "${PY}" ]]; then
-  "${PY}" - "${SKILL_MD}" <<'PYEOF' || fail=$((fail + 1))
-import re, sys, pathlib
-
-content = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-ok = True
-
-def check(cond, msg):
-    global ok
-    print(("  \033[32mok\033[0m   " if cond else "  \033[31mFAIL\033[0m ") + msg)
-    if not cond:
-        ok = False
-
-if not content.startswith("---"):
-    check(False, "frontmatter starts at byte 0 with '---'")
-    sys.exit(0 if ok else 1)
-
-end = re.search(r"\n---\s*\n", content[3:])
-check(end is not None, "frontmatter is closed")
-if end is None:
-    sys.exit(0 if ok else 1)
-
-raw = content[3:end.start() + 3]
-try:
-    import yaml
-    fm = yaml.safe_load(raw)
-except Exception:
-    fm = {}
-    for line in raw.splitlines():
-        if ":" in line and not line.startswith(" "):
-            k, v = line.split(":", 1)
-            fm[k.strip()] = v.strip().strip("'\"")
-
-check(isinstance(fm, dict), "frontmatter parses as a YAML mapping")
-check("name" in fm, "frontmatter has 'name'")
-check("description" in fm, "frontmatter has 'description'")
-
-name = str(fm.get("name", ""))
-desc = str(fm.get("description", ""))
-check(0 < len(name) <= 64, f"name length {len(name)} within 1..64")
-check(bool(re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name)), f"name '{name}' is lowercase/hyphen form")
-check(len(desc) <= 1024, f"description length {len(desc)} within 1024")
-check(len(content) <= 100000, f"SKILL.md length {len(content)} within 100000")
-check(bool(content[end.end() + 3:].strip()), "SKILL.md has a body after the frontmatter")
-
-sys.exit(0 if ok else 1)
-PYEOF
-else
-  echo "  skip  python3 not available; skipped frontmatter checks"
-fi
-
-[[ -d "${SKILL_DIR}/scripts" ]]   && pass "scripts/ exists"   || bad "scripts/ missing"
-[[ -d "${SKILL_DIR}/references" ]] && pass "references/ exists" || bad "references/ missing"
-
-if [[ -n "${PY}" ]]; then
-  "${PY}" -m py_compile "${SKILL_DIR}/scripts/newapi_admin.py" \
-    && pass "newapi_admin.py compiles" || bad "newapi_admin.py does not compile"
-  "${PY}" "${SKILL_DIR}/scripts/newapi_admin.py" --help >/dev/null 2>&1 \
-    && pass "newapi_admin.py --help works" || bad "newapi_admin.py --help failed"
-  "${PY}" -m py_compile "${REPO_ROOT}/scripts/mock_newapi_server.py" \
-    && pass "mock_newapi_server.py compiles" || bad "mock_newapi_server.py does not compile"
-else
-  echo "  skip  python3 not available; skipped CLI checks"
-fi
-
-# --- secret scan: committed files must not carry credential-looking literals ---
-echo "==> scanning tracked files for credential literals"
-hits=0
-while IFS= read -r file; do
-  # nap_ followed by >=16 chars, or a sk- style key, or a bearer token literal.
-  # Obvious placeholders (xxx runs, "example", "replace", "your", "placeholder")
-  # are documentation, not secrets, and must not trip the scanner.
-  if grep -qE 'nap_[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{20,}|Bearer [A-Za-z0-9_-]{24,}' "${file}" 2>/dev/null; then
-    real_hits="$(grep -oE 'nap_[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{20,}|Bearer [A-Za-z0-9_-]{24,}' "${file}" \
-      | grep -vE '(x{4,}|X{4,}|example|EXAMPLE|replace|REPLACE|your|YOUR|placeholder|PLACEHOLDER|redact|REDACT|mock|MOCK|dummy|DUMMY|fake|FAKE)' \
-      | sort -u || true)"
-    if [[ -n "${real_hits}" ]]; then
-      echo "  \033[31mFAIL\033[0m credential-like literal in ${file}"
-      echo "         ${real_hits}" | head -5
-      hits=$((hits + 1))
+# Validation needs a real parser. Never reinterpret malformed YAML as plain text.
+yaml_py="$PY"
+if ! "$PY" -B -c 'import yaml' 2>/dev/null; then
+    if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -B -c 'import yaml' 2>/dev/null; then
+        yaml_py=/usr/bin/python3
+    else
+        echo 'FAIL: validation requires PyYAML. Set PYTHON to an interpreter with PyYAML.' >&2
+        exit 1
     fi
-  fi
-done < <(find "${REPO_ROOT}" -type f \
-    -not -path '*/.git/*' \
-    -not -name '*.pyc' \
-    -not -path '*/__pycache__/*')
-
-if [[ "${hits}" -eq 0 ]]; then
-  pass "no credential literals in tracked files"
-else
-  fail=$((fail + hits))
 fi
 
-# --- Hermes guard scan: the skill must pass the scan that gates `skills install` ---
-# A "dangerous" verdict BLOCKS installation from a community/trusted source, so a
-# placeholder that merely looks like a key (nap_xxxxxxxxxxxxxxxx) would make the
-# skill uninstallable. Catch that here, not at publish time.
-echo "==> running the Hermes skill guard scan"
+"$yaml_py" -B - "$SKILL_DIR" <<'PYEOF'
+from pathlib import Path
+import re
+import sys
+import yaml
+
+skill = Path(sys.argv[1])
+content = (skill / "SKILL.md").read_text(encoding="utf-8")
+match = re.fullmatch(r"---\n(.*?)\n---[ \t]*\n(.+)", content, re.S)
+if not match or not match[2].strip() or len(content) > 100000:
+    sys.exit("FAIL: invalid skill frontmatter delimiters, body or length")
+try:
+    meta = yaml.safe_load(match[1])
+except yaml.YAMLError:
+    sys.exit("FAIL: malformed YAML frontmatter")
+if (not isinstance(meta, dict) or meta.get("name") != skill.name or len(skill.name) > 64
+        or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", skill.name)):
+    sys.exit("FAIL: invalid or mismatched skill name")
+# Use the shared subset accepted by Codex quick_validate and Agent Skills.
+allowed = {"name", "description", "license", "metadata", "allowed-tools"}
+if set(meta) - allowed:
+    sys.exit("FAIL: unsupported Agent Skills frontmatter field")
+desc = meta.get("description")
+if not isinstance(desc, str) or not desc.strip() or len(desc) > 1024:
+    sys.exit("FAIL: invalid skill description")
+for key in ("license", "allowed-tools"):
+    if key in meta and (not isinstance(meta[key], str) or not meta[key].strip()):
+        sys.exit("FAIL: invalid " + key)
+metadata = meta.get("metadata", {})
+if not isinstance(metadata, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                             for k, v in metadata.items()):
+    sys.exit("FAIL: metadata must map strings to strings")
+if re.search(r"\$\{?[A-Z_]*SKILL_DIR\b", match[2]):
+    sys.exit("FAIL: use paths relative to SKILL.md instead of host variables")
+for name in ("authentication", "endpoints", "envelope"):
+    path = "references/" + name + ".md"
+    if not (skill / path).is_file() or path not in match[2]:
+        sys.exit("FAIL: missing or unlinked reference " + name)
+print("OK: portable Agent Skills frontmatter and references")
+PYEOF
+
+"$PY" -B - <<'PYEOF'
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+
+# Only read tracked working-tree files. Never include a match in diagnostics.
+patterns = {
+    "PAT": re.compile(rb"nap_[A-Za-z0-9_-]{16,}"),
+    "API key": re.compile(rb"sk-[A-Za-z0-9_-]{20,}"),
+    "Bearer": re.compile(rb"Bearer\s+[A-Za-z0-9_.-]{24,}", re.I),
+}
+files = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+failed = False
+for raw in filter(None, files):
+    path = Path(os.fsdecode(raw))
+    if path.is_symlink() or not path.exists():
+        continue
+    if (path.name == ".env" or path.name.startswith(".env.")) and path.name != ".env.example":
+        print(f"FAIL: tracked environment file {path!s}", file=sys.stderr)
+        failed = True
+        continue
+    with path.open("rb") as fp:
+        for number, line in enumerate(fp, 1):
+            for kind, pattern in patterns.items():
+                if pattern.search(line):
+                    print(f"FAIL: {path!s}:{number} ({kind})", file=sys.stderr)
+                    failed = True
+if failed:
+    sys.exit(1)
+print("OK: tracked-file credential scan")
+PYEOF
+
+"$PY" -B "$SKILL_DIR/scripts/newapi_admin.py" --help >/dev/null
+"$PY" -B -m unittest discover -s tests -p 'test_*.py'
 guard_rc=0
-"${PY}" "${REPO_ROOT}/scripts/guard_scan.py" "${SKILL_DIR}" || guard_rc=$?
-case "${guard_rc}" in
-  0) pass "Hermes guard verdict is safe/caution" ;;
-  1) bad "Hermes guard verdict is dangerous (skill would be BLOCKED on install)" ;;
-  2) echo "  skip  Hermes skills_guard unavailable; skipped guard scan" ;;
-  *) bad "guard scan failed unexpectedly (exit ${guard_rc})" ;;
+"$PY" -B scripts/guard_scan.py "$SKILL_DIR" || guard_rc=$?
+case "$guard_rc" in
+    0) echo 'All checks passed, including Hermes Guard.' ;;
+    2) if [[ "$strict" == 1 ]]; then echo 'FAIL: --strict requires Hermes Guard.' >&2; exit 1; fi
+       echo 'Partial validation only. Hermes Guard was not run.' ;;
+    *) echo 'FAIL: Hermes Guard failed.' >&2; exit 1 ;;
 esac
-
-echo
-if [[ "${fail}" -eq 0 ]]; then
-  echo "==> all checks passed"
-  exit 0
-fi
-echo "==> ${fail} check(s) failed"
-exit 1

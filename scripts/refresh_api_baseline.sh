@@ -1,60 +1,47 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
-# refresh_api_baseline.sh — fetch new-api upstream source for API baselining.
-#
-#   ./scripts/refresh_api_baseline.sh            # latest main
-#   ./scripts/refresh_api_baseline.sh <commit>   # pin a specific commit
-#
-# Downloads the upstream tarball into a scratch directory and prints the
-# commit + image version so docs/03-接口基线与刷新流程.md can be updated.
-# Reads nothing from this repo's .env and contacts no new-api instance.
-# ---------------------------------------------------------------------------
+# Fetch an immutable source snapshot, without changing any previous baseline.
 set -euo pipefail
+umask 077
 
-REPO="QuantumNous/new-api"
-DEFAULT_DIR="${NEWAPI_BASELINE_DIR:-/tmp/newapi-baseline}"
-REF="${1:-main}"
-
-echo "==> fetching ${REPO} @ ${REF} into ${DEFAULT_DIR}"
-
-mkdir -p "${DEFAULT_DIR}"
-TARBALL="$(mktemp -t newapi-XXXXXX.tar.gz)"
-trap 'rm -f "${TARBALL}"' EXIT
-
-if [[ "${REF}" =~ ^[0-9a-f]{40}$ ]]; then
-    URL="https://codeload.github.com/${REPO}/tar.gz/${REF}"
+if [[ $# -gt 1 ]]; then echo 'Usage: refresh_api_baseline.sh [ref]' >&2; exit 2; fi
+repo="QuantumNous/new-api"
+base="${NEWAPI_BASELINE_DIR:-/tmp/newapi-baseline}"
+ref="${1:-main}"
+if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+    sha="$ref"
 else
-    URL="https://codeload.github.com/${REPO}/tar.gz/${REF}"
+    # Parse the complete response before downloading. A moving branch can
+    # otherwise give the archive and its displayed revision different SHAs.
+    encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$ref")"
+    sha="$(curl -fsSL --max-time 30 "https://api.github.com/repos/$repo/commits/$encoded" |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')"
 fi
+if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then echo 'Invalid upstream commit' >&2; exit 1; fi
 
-echo "    ${URL}"
-curl -fsSL "${URL}" -o "${TARBALL}"
-
-rm -rf "${DEFAULT_DIR}/src"
-mkdir -p "${DEFAULT_DIR}/src"
-tar xzf "${TARBALL}" -C "${DEFAULT_DIR}/src" --strip-components=1
-
-# Resolve the concrete commit when a branch/tag was given.
-COMMIT="${REF}"
-if [[ ! "${REF}" =~ ^[0-9a-f]{40}$ ]]; then
-    COMMIT="$(curl -fsSL "https://api.github.com/repos/${REPO}/commits/${REF}" \
-        | grep -m1 '"sha"' | cut -d'"' -f4)"
+mkdir -p -- "$base"
+base="$(cd -- "$base" && pwd -P)"
+dest="$base/$sha"
+if [[ -e "$dest" || -L "$dest" ]]; then
+    echo "Destination already exists. Preserving $dest" >&2
+    exit 1
 fi
-
-VERSION="$(cat "${DEFAULT_DIR}/src/VERSION" 2>/dev/null || echo 'unknown')"
-
-cat <<EOF
-
-==> baseline ready
-    source dir : ${DEFAULT_DIR}/src
-    commit     : ${COMMIT}
-    VERSION    : ${VERSION}
-
-Next:
-    1. diff the old baseline against this tree:
-         diff -ru <old-baseline-dir>/router ${DEFAULT_DIR}/src/router
-    2. update skills/new-api-admin/references/{endpoints,authentication,envelope}.md
-       (see docs/03-接口基线与刷新流程.md)
-    3. ./scripts/validate_skill.sh
-    4. git commit
-EOF
+scratch="$(mktemp -d "$base/.download.XXXXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+archive="$scratch/source.tar.gz"
+curl -fsSL --max-time 180 "https://codeload.github.com/$repo/tar.gz/$sha" -o "$archive"
+tar -xzf "$archive" -C "$scratch"
+tree="$scratch/new-api-$sha"
+for file in router/api-router.go router/channel-router.go middleware/access_token_routes.go common/page_info.go; do
+    if [[ ! -s "$tree/$file" ]]; then echo "Invalid archive, missing $file" >&2; exit 1; fi
+done
+# rename on the same filesystem never moves a tree *inside* a racing target.
+python3 - "$tree" "$dest" <<'PYEOF'
+import os
+import sys
+source, dest = sys.argv[1:]
+if os.path.lexists(dest):
+    sys.exit("Refusing to overwrite an existing snapshot")
+os.rename(source, dest)
+PYEOF
+printf 'commit: %s\nsource: %s\n' "$sha" "$dest"
+echo 'Compare snapshots using git diff --no-index as described in docs/03.'

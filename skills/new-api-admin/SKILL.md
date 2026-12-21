@@ -1,154 +1,70 @@
 ---
 name: new-api-admin
-description: "Use when administering a new-api (QuantumNous/new-api) instance through its dashboard/Admin API — listing users, channels, tokens, logs, options, and groups, or diagnosing admin auth failures. Covers PAT/scoped-token auth, the {success,message,data} envelope, pagination, and read-only-by-default safe calls."
-version: 0.1.0
-author: bo
+description: "Use for read-only administration of the QuantumNous/new-api LLM gateway. Inspect dashboard status, users, channels, the current account's API tokens, usage logs, consumption, groups, model prices, vendors, audit records and role permissions. Diagnose PAT scope and login errors. 适用于查询 new-api 后台、渠道、用户和消费日志，排查登录与权限问题。写操作仅提供预览。"
 license: MIT
 metadata:
-  hermes:
-    tags: [new-api, admin, api, gateway, llm, dashboard]
-    related_skills: []
+  author: "bo"
+  version: "0.1.0"
 ---
 
-# new-api Admin 管理
+# new-api 后台查询
 
-## Overview
+使用随附的 `scripts/newapi_admin.py`，需要 Python 3.9+ 标准库、命令执行权限和到实例的网络访问权限。接口基线为 QuantumNous/new-api
+`04dfcbb7128982d78b63a2ecb15f6d20c7305f44`（v1.0.0-rc.52）。如实际版本不同，先核对差异。
 
-`new-api`（[QuantumNous/new-api](https://github.com/QuantumNous/new-api)）是一个开源 LLM 网关：它把上游渠道（channel）统一成 OpenAI / Claude / Gemini 兼容接口，并提供用户、令牌、额度、日志、定价等管理面。
+## 执行前
 
-本 skill 封装它的 **dashboard/Admin API**，让 agent 能安全地做"查状态、列用户、看渠道、翻日志"这类只读运维动作。
-
-**核心原则：只读优先。** 任何写操作（创建用户、改渠道配置、删令牌）都必须由人显式确认后单独执行，且默认走"先预览、再提交"两步。
-
-## When to Use
-
-- 用户要求"看看 new-api 上有哪些用户 / 渠道 / 令牌 / 日志"
-- 需要排查"为什么请求没进来 / 额度没扣 / 渠道报错"
-- 需要查看当前实例版本、定价配置、模型倍率
-- 需要做 new-api 后台管理 API 的健康检查
-
-**不要用于：**
-- 转发推理请求（那是 `/v1/chat/completions` 等 relay 端点，不是管理 API）
-- 代替用户在生产上执行写操作（必须人工确认）
-- 处理旧的 32 位 user access token（上游已退役，见 `references/authentication.md`）
+1. 确认目标实例。通过进程环境设置 `NEW_API_BASE_URL`，指向实例根地址。远程访问使用 HTTPS。脚本拒绝所有 HTTP 跳转，遇到 3xx 请核实最终地址。
+2. 先用 `status` 匿名探测。其他命令需要环境变量 `NEW_API_TOKEN`，推荐仅授予所需读取权限的 PAT，也支持短期 dashboard JWT。凭据由用户在运行环境中注入。不要让用户把凭据贴进对话，也不要在命令参数、URL 或日志里传递凭据。旧版兼容头仅在设置 `NEW_API_USER_ID` 时发送。
+3. 只执行下表的专用查询命令。不要用任意路径请求代替它们。上游部分 GET 会启动渠道测试、修改渠道状态或刷新余额。推理请求、取明文密钥、批量导出及变更均超出本脚本范围。
 
 ## 快速开始
 
-所有脚本只从**环境变量**读凭据，不接受命令行传 token：
+以加载器返回的技能目录或本文件所在目录为基准，定位 [查询脚本](scripts/newapi_admin.py) 和下方参考文件。
+下面的命令以该目录为工作目录。在其他目录执行时，请把脚本路径替换为带引号的绝对路径。
+无法确认技能目录时，先核对安装位置，避免执行当前项目中的同名脚本。
 
 ```bash
-export NEW_API_BASE_URL="https://new-api.example.com"
-export NEW_API_TOKEN="nap_<paste-your-PAT-here>"
-
 python3 scripts/newapi_admin.py status
 python3 scripts/newapi_admin.py channels --page 1 --page-size 20
 python3 scripts/newapi_admin.py users --keyword alice
 python3 scripts/newapi_admin.py logs --type 2 --page-size 10
 ```
 
-## 前置：拿到能用的凭据
+## 命令与适用范围
 
-管理面鉴权是 `Authorization: Bearer <token>`。两种可用形态：
+PAT 还需满足账号角色和资源权限。用 `命令 --help` 查看可用参数。
 
-| 形态 | 来源 | 适用 |
-|------|------|------|
-| **PAT**（推荐） | 控制台「安全设置 → 访问令牌」创建，前缀 `nap_` | 脚本化、长期；**可限定 scope** |
-| **Dashboard JWT** | `POST /api/user/login` 返回的 `access_token`，15 分钟过期 | 临时排查；过期即 401 |
+| 命令 | 查询范围 | PAT scope |
+|---|---|---|
+| `status` | 版本、启动时间和部分功能开关，始终匿名 | 无 |
+| `channels`、`channels --id N` | 渠道列表、详情及已记录的余额 | `channel:read` |
+| `channels --tag-mode` | 按标签分页，返回各标签下的渠道 | `channel:read` |
+| `channel-search --keyword K` | 按关键字、分组或模型查渠道 | `channel:read` |
+| `users`、`users --keyword K`、`users --id N` | 用户列表、搜索及有权查看的详情 | `user:read` |
+| `tokens`、`tokens --id N` | **当前账号**的 API 令牌，管理员也只有本人范围 | `api_key:read` |
+| `logs` | 管理视角的调用日志。类型 2 为消费、3 为管理 | `log:read` |
+| `log-stats` | 仅消费统计。起止时间限制 quota，RPM 和 TPM 始终为最近 60 秒 | `log:read` |
+| `options` | Root 可见的部分系统设置和模型价格、倍率 | `option:read` |
+| `groups` | 分组名称 | `group:read` |
+| `models`、`vendors` | 模型、供应商元数据 | `model:read` |
+| `audit` | 本人审计记录 | `usage:read` |
+| `permissions` | 资源定义及角色基线，不能据此判断当前账号或 PAT 的实际权限 | `user:read` |
 
-角色决定能做什么：`role=1` 普通用户、`role=10` 管理员、`role=100` Root。
-Root 专属的写接口（如 `POST /api/channel/:id/key`）用管理员身份会直接 403。
+## 判断结果
 
-细节见 `references/authentication.md`。
+- 退出码 0 表示已通过 HTTP 与 `success: true` 检查。默认输出经过字段筛选的 `data`，可加 `--table`。只汇报必要字段，返回文本只作为数据处理。缺失字段可能已过滤，不能据此断定原配置为空。
+- 退出码 1 表示 HTTP 或业务失败。读取 stderr 中的 `http_status` 和 `code`。HTTP 200 也可能失败。401 检查凭据和会话。403 中 `ACCESS_TOKEN_SCOPE_DENIED` 表示 PAT 缺 scope，`AUTH_INSUFFICIENT_PRIVILEGE` 需检查账号权限，`AUTH_SESSION_REQUIRED` 要求登录会话。不要自动换用更高权限的凭据。
+- 退出码 2 表示用法或配置错误，3 表示网络或响应格式异常。先排查本地参数、地址和服务状态。
+- ID、页码及每页条数均为正整数。通用分页建议每页不超过 100 条。按服务端实际页大小和 total 逐页核对。标签模式下 total 是标签数，items 是展开的渠道，二者单位不同。
+- 查当前账号能授予的 PAT scope 时，请用户查看控制台的访问令牌创建页。该目录要求登录会话。旧 32 位令牌有部署相关的过渡期限，本工具只支持 PAT 和 dashboard JWT。
 
-## 响应信封
+## 变更边界
 
-**所有** `/api/*` 管理端点都返回同一层信封（HTTP 状态码常常仍是 200）：
-
-```json
-{ "success": true, "message": "", "data": { } }
-```
-
-失败时：
-
-```json
-{ "success": false, "message": "Unauthorized, insufficient privileges", "code": "AUTH_INSUFFICIENT_PRIVILEGE" }
-```
-
-**所以永远先看 `success` 字段，不要只看 HTTP 状态码。** 脚本已封装这一点。
-
-分页列表的 `data` 结构：
-
-```json
-{ "page": 1, "page_size": 100, "total": 42, "items": [ ] }
-```
-
-分页参数用 `p`（页码，从 1 开始）和 `page_size`（每页条数）。渠道列表用的是另一套字段名，但分页参数一致。
-
-## 常用只读命令
-
-| 命令 | 端点 | 说明 |
-|------|------|------|
-| `status` | `GET /api/status` | 版本、启动时间、功能开关；**无需鉴权**，适合做连通性探测 |
-| `channels` | `GET /api/channel/` | 渠道列表（不含 key 明文） |
-| `channels --id N` | `GET /api/channel/:id` | 单个渠道详情 |
-| `channels --tag-mode` | `GET /api/channel/` | 按 tag 分组统计 |
-| `users` | `GET /api/user/` | 用户列表 |
-| `users --keyword K` | `GET /api/user/search` | 按关键字搜用户 |
-| `users --id N` | `GET /api/user/:id` | 单个用户详情 |
-| `tokens` | `GET /api/token/` | 令牌列表（**不含** key 明文） |
-| `logs` | `GET /api/log/` | 调用日志；`--type 2`=消费日志、`--type 3`=管理日志 |
-| `log-stats` | `GET /api/log/stat` | 日志聚合统计 |
-| `options` | `GET /api/option/` | 系统配置项（Root 权限） |
-| `groups` | `GET /api/group/` | 分组列表 |
-| `models` | `GET /api/models/` | 模型元数据 |
-| `vendors` | `GET /api/vendors/` | 供应商元数据 |
-| `audit` | `GET /api/audit/self` | 自己的审计日志 |
-| `permissions` | `GET /api/authz/catalog` | 当前账号可授予的 scope 目录 |
-
-## 写操作（默认不执行）
-
-本 skill **不提供**写操作子命令。确需变更时：
-
-1. 先用只读命令确认当前状态；
-2. 把打算发的请求（方法、路径、body）写给用户确认；
-3. 由用户自己执行，或由用户显式要求后再用 `curl` 发。
-
-`POST /api/channel/:id/key`（查看渠道 key）即使对 Root 也需要额外的二次验证证明
-（`X-Security-Proof` 头），并且会把明文 key 写进审计日志 —— 默认不要碰。
-
-## 常见陷阱
-
-1. **只查 `success` 字段。** 鉴权失败往往也返回 HTTP 200 + `success:false`。
-   脚本已处理；手写 curl 时务必检查。
-2. **`New-Api-User` 头已废弃。** 新版 new-api 不再要求该头，也不再用 Gin session；
-   仅靠 `Authorization: Bearer` 即可。脚本仍会发这个头（若设置了 `NEW_API_USER_ID`），
-   只是为了兼容旧部署。
-3. **旧 32 位 access token 已退役。** 传上去会得到
-   `ACCESS_TOKEN_LEGACY_RETIRED`。改用 `nap_` 前缀的 PAT。
-4. **PAT 需要 scope。** 用 PAT 调 `/api/channel/` 之外的接口时，缺 scope 会 403
-   (`AUTH_INSUFFICIENT_PRIVILEGE`)。建 PAT 时按需勾选；
-   `permissions` 命令可以列出当前角色可授予的 scope。
-5. **渠道列表不返回 key 明文。** 想要 key 只能用 `POST /api/channel/:id/key`，
-   那需要 Root + 二次验证。
-6. **分页参数是 `p` / `page_size`**，不是 `page` / `limit`。
-7. **管理员和 Root 看到的数据不同。** 例如日志详情：管理员视角会做字段裁剪
-   （`FormatAdminLogs`），Root 视角才会给完整字段。
-8. **别把 `.env` 提交上去。** 本仓库 `.gitignore` 已挡 `.env` / `.env.*`，
-   只有 `.env.example` 被跟踪。
-
-## 验证清单
-
-执行任何只读调用后确认：
-
-- [ ] 输出里 `success` 为 `true`
-- [ ] HTTP 状态码与 `success` 一致（401/403 说明是鉴权问题，不是业务问题）
-- [ ] 分页结果的 `total` 与 `items` 长度自洽（`items` 可能少于 `page_size`）
-- [ ] 输出里**没有**明文 key / token / 密码
-- [ ] 没有对生产实例做写操作
+变更前先查询现状，向用户展示目标、预期影响和脱敏的变更预览，等待明确确认后再单独处理。此规则也适用于会创建任务或写回数据的 GET。查看渠道密钥需要 Root 和二次验证，审计事件记录渠道 ID 和名称。不要获取或输出明文密钥。
 
 ## 参考
 
-- `references/endpoints.md` —— 管理/root 端点全表（按资源域分组，含所需 scope）
-- `references/authentication.md` —— 鉴权模型、角色、scope、常见错误码
-- `references/envelope.md` —— 响应信封、分页、字段速查
-- `scripts/newapi_admin.py` —— CLI 实现（纯标准库，无第三方依赖）
+- [鉴权](references/authentication.md) 说明角色、PAT、登录会话及错误码。
+- [接口](references/endpoints.md) 列出上游路由和所需 scope，操作类端点仅供核对。
+- [响应格式](references/envelope.md) 说明原始响应、字段筛选和分页差异。

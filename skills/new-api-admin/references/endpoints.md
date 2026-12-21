@@ -1,11 +1,11 @@
-# 管理 / Root 端点全表
+# 管理 / Root 端点参考
 
 > **来源**：上游 `QuantumNous/new-api` 源码，commit `04dfcbb7128982d78b63a2ecb15f6d20c7305f44`
 > （镜像标签 `v1.0.0-rc.52`）。提取自 `router/api-router.go`、`router/channel-router.go`、
 > `middleware/auth.go`、`middleware/access_token_routes.go`。
 >
 > **本仓库不做任何接口臆造**：下面每条端点都来自上述源码。
-> 升级 new-api 后请重新核对（见 `docs/03-接口基线与刷新流程.md`）。
+> 此表用于核对上游行为，CLI 仅支持 SKILL.md 中列出的专用命令。
 
 ## 鉴权层级
 
@@ -58,7 +58,7 @@ role 常量来自 `common/constants.go`：`RoleCommonUser = 1`、`RoleAdminUser 
 | `ChannelSensitiveWrite` | `channel:sensitive_write` | 新建/删除渠道、复制渠道、删禁用渠道、fetch_models、codex 凭据刷新、ollama 操作 |
 | `ChannelSecretView` | `channel:secret_view` | **查看渠道 key 明文**（Root + 二次验证） |
 
-只读端点：
+### 查询端点
 
 | 方法 | 路径 | scope |
 |---|---|---|
@@ -76,14 +76,22 @@ role 常量来自 `common/constants.go`：`RoleCommonUser = 1`、`RoleAdminUser 
 | GET | `/api/channel/:id/plugin_credentials` | `channel:read` |
 | GET | `/api/channel/:id/codex/usage` | `channel:read` |
 | GET | `/api/channel/:id/codex/usage/reset-credits` | `channel:read` |
+| GET | `/api/channel/update_balance/task/:task_id` | `channel:operate` |
+
+### 操作类 GET，需人工确认
+
+这些路径可能发起上游调用、创建系统任务或写回余额和渠道状态。CLI 不开放此类调用。
+依据为 `controller/channel-test.go` 和 `controller/channel-billing.go`。
+
+| 方法 | 路径 | scope |
+|---|---|---|
 | GET | `/api/channel/test` | `channel:operate` |
 | GET | `/api/channel/test/:id` | `channel:operate` |
 | GET | `/api/channel/update_balance` | `channel:operate` |
 | GET | `/api/channel/update_balance/:id` | `channel:operate` |
-| GET | `/api/channel/update_balance/task/:task_id` | `channel:operate` |
 | GET | `/api/channel/fetch_models/:id` | `channel:operate` |
 
-写端点（本 skill 不提供子命令，需人工确认后自行发起）：
+### 其他变更与敏感端点，需人工确认
 
 | 方法 | 路径 | scope |
 |---|---|---|
@@ -119,15 +127,15 @@ role 常量来自 `common/constants.go`：`RoleCommonUser = 1`、`RoleAdminUser 
 
 ### ⚠️ 渠道 key 明文
 
-`POST /api/channel/:id/key` 是**唯一**返回渠道 key 明文的端点。它同时要求：
+`POST /api/channel/:id/key` 用于查看渠道密钥。此路径要求下列条件。
 
 1. `RootAuth()`（role = 100）——管理员身份直接 403；
 2. `middleware.SecureVerificationRequired()` —— 必须带 `X-Security-Proof` 头，
    且该 proof 的 scope 必须是 `channel_key_read`、context 必须绑定同一个 channel id；
 3. `CriticalRateLimit()`。
 
-因此**普通 PAT 无法获取渠道 key**，即使它带 `channel:secret_view` scope 也过不了
-`RootAuth`。本 skill 不提供该端点的封装。
+使用 PAT 时还需要 `channel:secret_view`。审计事件 `channel.key_view` 传入渠道 ID 和名称。
+返回密钥与记录审计是两个步骤，插件凭据只返回摘要。CLI 不调用该路径。
 
 ---
 
@@ -147,11 +155,12 @@ role 常量来自 `common/constants.go`：`RoleCommonUser = 1`、`RoleAdminUser 
 | POST | `/api/token/batch/keys` | `api_key:reveal` |
 
 **注意**：这组路由用的是 `UserAuth()`（role ≥ 1），不是 AdminAuth。
-普通用户能看到**自己**的令牌；管理员能看到全部。`api_key:reveal` 会返回明文 key。
+列表、搜索、详情都按**当前用户 ID** 查询，管理员也只能查本人令牌。详见 `controller/token.go`。
+`api_key:reveal` 属于敏感操作，CLI 不支持。
 
 ---
 
-## 四、日志与用量（AdminAuth）
+## 四、日志与用量（管理端按 AdminAuth 检查，本人视角按 UserAuth 检查）
 
 | 方法 | 路径 | scope |
 |---|---|---|
@@ -171,7 +180,10 @@ role 常量来自 `common/constants.go`：`RoleCommonUser = 1`、`RoleAdminUser 
 | GET | `/api/data/self` | `usage:read` |
 | GET | `/api/data/flow/self` | `usage:read` |
 | GET | `/api/audit/self` | `usage:read` |
-| GET | `/api/audit` | `user:read`（Casbin `AuditRead`） |
+| GET | `/api/audit` | `audit:read`（Casbin `AuditRead`） |
+
+`GET /api/log/stat` 仅统计消费记录。起止时间仅约束 quota，RPM 和 TPM 为最近 60 秒。
+`/api/log/search` 与 `/api/log/self/search` 已废弃。两个 export 路由使用 NDJSON 流，CLI 不提供导出。
 
 **日志查询参数**（`controller/log.go` → `logFilterFromQuery`）：
 
@@ -183,7 +195,7 @@ role 常量来自 `common/constants.go`：`RoleCommonUser = 1`、`RoleAdminUser 
 
 **视角差异**：`controller.GetAllLogs` 对 `role < RoleRootUser` 调用
 `model.FormatAdminLogs(logs)` 做字段裁剪，Root 才走 `FormatRootLogs`。
-即管理员看到的是**裁剪后**的日志，字段比 Root 少。
+裁剪针对 `other` 中的诊断信息。CLI 仅展示必要字段，隐藏 `content` 和 `other`。
 
 ---
 
@@ -240,7 +252,7 @@ role 常量来自 `common/constants.go`：`RoleCommonUser = 1`、`RoleAdminUser 
 ## 七、仅 session 可用的端点（PAT 无效）
 
 以下端点在 `access_token_routes.go` 中标记为 `accessTokenSessionRule`，
-**必须**用浏览器登录会话（Cookie）调用，PAT 一律被拒：
+需要浏览器登录会话，面板使用该会话的短期 JWT。刷新 Cookie 不用于普通面板 API，PAT 被拒。
 
 ```
 GET|DELETE|POST  /api/user/sessions*          登录会话管理
