@@ -53,7 +53,7 @@ cat <<EOF
 Next:
     1. diff the old baseline against this tree:
          diff -ru <old-baseline-dir>/router ${DEFAULT_DIR}/src/router
-    2. update skill/new-api-admin/references/{endpoints,authentication,envelope}.md
+    2. update skills/new-api-admin/references/{endpoints,authentication,envelope}.md
        (see docs/03-接口基线与刷新流程.md)
     3. ./scripts/validate_skill.sh
     4. git commit

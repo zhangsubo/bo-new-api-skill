@@ -16,7 +16,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SKILL_DIR="${REPO_ROOT}/skill/new-api-admin"
+SKILL_DIR="${REPO_ROOT}/skills/new-api-admin"
 SKILL_MD="${SKILL_DIR}/SKILL.md"
 PY="$(command -v python3 || true)"
 

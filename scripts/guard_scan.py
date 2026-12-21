@@ -28,7 +28,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEFAULT_SKILL_DIR = Path(__file__).resolve().parent.parent / "skill" / "new-api-admin"
+DEFAULT_SKILL_DIR = Path(__file__).resolve().parent.parent / "skills" / "new-api-admin"
 DEFAULT_HERMES_LIB = Path("/usr/local/lib/hermes-agent")
 REEXEC_ENV = "BO_GUARD_SCAN_REEXEC"
 
