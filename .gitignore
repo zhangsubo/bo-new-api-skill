@@ -1,0 +1,68 @@
+# ---------------------------------------------------------------------------
+# Secrets & environment
+# ---------------------------------------------------------------------------
+# Real credentials NEVER enter this repository.
+# Only .env.example (placeholders) is tracked.
+.env
+.env.*
+!.env.example
+*.env.local
+
+# Credential files produced by ad-hoc tooling
+*.token
+*.secret
+*.credentials
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+*.keystore
+secrets/
+credentials/
+credentials.json
+id_rsa*
+id_ed25519*
+
+# ---------------------------------------------------------------------------
+# Python (skill helper scripts)
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# ---------------------------------------------------------------------------
+# Node / misc build artifacts
+# ---------------------------------------------------------------------------
+node_modules/
+dist/
+build/
+*.tgz
+*.tar.gz
+
+# ---------------------------------------------------------------------------
+# Editors & OS
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# ---------------------------------------------------------------------------
+# Local scratch & captured runtime output
+# ---------------------------------------------------------------------------
+tmp/
+*.log
+*.out
+captures/
+# Any file that looks like it holds a live base URL or bearer token
+*.actual
+*.local.json
