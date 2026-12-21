@@ -54,6 +54,12 @@ ln -s "$PWD/skills/new-api-admin" ~/.hermes/skills/new-api-admin
 
 然后在会话里 `/skill new-api-admin`，或 `hermes skills list` 确认已识别。
 
+也可以直接从 GitHub 远程安装（Hermes tap 会扫描仓库的 `skills/` 目录）：
+
+```bash
+hermes skills tap add zhangsubo/bo-new-api-skill
+```
+
 ## 使用
 
 ```bash
@@ -88,12 +94,17 @@ python3 skills/new-api-admin/scripts/newapi_admin.py channels
 覆盖到的行为：成功信封、`success:false` 的业务失败、旧 token 退役、scope 不足、
 缺环境变量、网络不可达、`--table` 输出、分页/筛选参数确实发到了服务端。
 
+## 发布状态
+
+远程仓库已创建并推送：**https://github.com/zhangsubo/bo-new-api-skill**
+（PUBLIC，MIT，宿主账号 `zhangsubo`）。默认分支 `main`。
+
 ## 边界（当前不做）
 
-- 不创建 GitHub 远程、不 push（未经主人许可）
 - 不注册 OAuth 应用
 - 不对生产 new-api 实例做任何写操作
 - 不在仓库内提交真实 token / 密钥 / 内网地址
+- 不创建 release / tag / CI workflow / 分支保护
 
 ## 开源协议
 
