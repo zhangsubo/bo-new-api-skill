@@ -121,6 +121,20 @@ else
   fail=$((fail + hits))
 fi
 
+# --- Hermes guard scan: the skill must pass the scan that gates `skills install` ---
+# A "dangerous" verdict BLOCKS installation from a community/trusted source, so a
+# placeholder that merely looks like a key (nap_xxxxxxxxxxxxxxxx) would make the
+# skill uninstallable. Catch that here, not at publish time.
+echo "==> running the Hermes skill guard scan"
+guard_rc=0
+"${PY}" "${REPO_ROOT}/scripts/guard_scan.py" "${SKILL_DIR}" || guard_rc=$?
+case "${guard_rc}" in
+  0) pass "Hermes guard verdict is safe/caution" ;;
+  1) bad "Hermes guard verdict is dangerous (skill would be BLOCKED on install)" ;;
+  2) echo "  skip  Hermes skills_guard unavailable; skipped guard scan" ;;
+  *) bad "guard scan failed unexpectedly (exit ${guard_rc})" ;;
+esac
+
 echo
 if [[ "${fail}" -eq 0 ]]; then
   echo "==> all checks passed"

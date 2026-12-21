@@ -57,7 +57,7 @@ ln -s "$PWD/skill/new-api-admin" ~/.hermes/skills/new-api-admin
 
 ```bash
 export NEW_API_BASE_URL="https://new-api.example.com"
-export NEW_API_TOKEN="nap_xxxxxxxxxxxxxxxx"      # PAT，推荐
+export NEW_API_TOKEN="nap_<paste-your-PAT-here>"      # PAT，推荐
 
 python3 skill/new-api-admin/scripts/newapi_admin.py status
 python3 skill/new-api-admin/scripts/newapi_admin.py channels --page 1 --page-size 20
@@ -80,7 +80,7 @@ python3 skill/new-api-admin/scripts/newapi_admin.py logs --type 2 --page-size 10
 ```bash
 python3 scripts/mock_newapi_server.py 18899 &
 export NEW_API_BASE_URL="http://127.0.0.1:18899"
-export NEW_API_TOKEN="nap_mock_token_placeholder"
+export NEW_API_TOKEN="nap_<any-token-the-mock-accepts>"
 python3 skill/new-api-admin/scripts/newapi_admin.py channels
 ```
 

@@ -38,7 +38,7 @@ metadata:
 
 ```bash
 export NEW_API_BASE_URL="https://new-api.example.com"
-export NEW_API_TOKEN="nap_xxxxxxxxxxxxxxxx"
+export NEW_API_TOKEN="nap_<paste-your-PAT-here>"
 
 python3 scripts/newapi_admin.py status
 python3 scripts/newapi_admin.py channels --page 1 --page-size 20
